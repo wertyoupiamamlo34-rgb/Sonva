@@ -7,14 +7,16 @@ import com.example.playback.events.SonvaDomainEvent
 import com.example.playback.events.SonvaEventBus
 
 /**
- * Receives dismiss actions from Echo new-music notifications so Aura learns
- * notification responsiveness locally without requiring background polling.
+ * Receives explicit dismissal actions (`setDeleteIntent`) from Echo new-music notifications so Aura
+ * can learn responsiveness locally. Unopened notifications left untouched in the notification shade
+ * do not trigger this receiver and are not treated as confirmed dismissals.
  */
 class EchoNotificationActionReceiver : BroadcastReceiver() {
 
   override fun onReceive(context: Context, intent: Intent?) {
     if (intent?.action != ACTION_ECHO_DISMISSED) return
     val appCtx = context.applicationContext
+    if (!EchoAdaptivePrefs.isLearningEnabled(appCtx)) return
     EchoAdaptivePrefs.onNotificationDismissed(appCtx)
     SonvaEventBus.emit(
       SonvaDomainEvent.EchoNotificationInteraction(

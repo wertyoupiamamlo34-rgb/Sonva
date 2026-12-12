@@ -34,6 +34,7 @@ import com.example.data.model.VideoViewMode
 import com.example.data.model.VerseTrackPreferences
 import com.example.data.model.VisualizerStyle
 import com.example.data.model.VolumeSyncState
+import com.example.playback.EchoAdaptivePrefs
 import com.example.playback.EchoNotificationLocalizer
 import com.example.playback.MediaEngineHolder
 import com.example.security.HiddenVaultCrypto
@@ -308,7 +309,9 @@ class UserPreferencesRepository private constructor(
   }
 
   val auraLearningEnabledFlow: Flow<Boolean> = safeData.map { prefs ->
-    prefs[UserPrefKeys.AURA_LEARNING_ENABLED] ?: true
+    (prefs[UserPrefKeys.AURA_LEARNING_ENABLED] ?: true).also { enabled ->
+      EchoAdaptivePrefs.syncLearningEnabled(appContext, enabled)
+    }
   }
 
   val dismissedAuraSuggestionKeysFlow: Flow<Set<String>> = safeData.map { prefs ->
@@ -1007,6 +1010,7 @@ class UserPreferencesRepository private constructor(
     dataStore.edit { prefs ->
       prefs[UserPrefKeys.AURA_LEARNING_ENABLED] = enabled
     }
+    EchoAdaptivePrefs.syncLearningEnabled(appContext, enabled)
   }
 
   suspend fun dismissAuraSuggestion(suggestionKey: String) {
@@ -1496,6 +1500,7 @@ class UserPreferencesRepository private constructor(
         INSTANCE = instance
         if (instance == null) {
           EchoNotificationLocalizer.resetForTesting()
+          EchoAdaptivePrefs.resetForTesting()
         }
         prev
       }

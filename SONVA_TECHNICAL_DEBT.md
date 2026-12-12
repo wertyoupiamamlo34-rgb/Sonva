@@ -54,7 +54,7 @@
 
 ### `TD-006` [`P2` — Partially Resolved (`RM-05` + `Aura EchoAdaptivePrefs` Verified) / Echo Unification Open (`RM-15`)] توطين إشعارات `Echo` وتوحيد تنسيقها
 - **المواقع:** `playback/EchoNotificationLocalizer.kt`, `playback/NewAudioMonitorWorker.kt`, `playback/EchoNotificationActionReceiver.kt`, `playback/PlaybackService.kt`, `ui/i18n/SonvaStrings.kt`
-- **الوصف والوضع الحالي:** تم إغلاق شق التوطين بالكامل في `RM-05` (`SonvaStrings` + `EchoNotificationLocalizer` عبر AR/EN/FR للقنوات والحالات وأزرار التحكم وإشعارات المسارات الجديدة مع التحديث الموضعي للقنوات والتحقق عبر `EchoNotificationLocalizationTest` `5/5` و`PlaybackMediaSessionNotificationTest` `4/4`)، كما أُضيفت آلية `EchoAdaptivePrefs` لربط فتح وتجاهل إشعارات `Echo` بذكاء `Aura` وتهدئة الإشعارات بالانتقال للقناة الصامتة عند تكرار التجاهل (`AuraUnifiedIntegrationTest` `10/10`). ويبقى شق توحيد طبقة تنسيق الإشعارات ومنع التكرار الأوسع مخصصاً لـ `RM-15`.
+- **الوصف والوضع الحالي:** تم إغلاق شق التوطين بالكامل في `RM-05` (`SonvaStrings` + `EchoNotificationLocalizer` عبر AR/EN/FR للقنوات والحالات وأزرار التحكم وإشعارات المسارات الجديدة مع التحديث الموضعي للقنوات والتحقق عبر `EchoNotificationLocalizationTest` `5/5` و`PlaybackMediaSessionNotificationTest` `4/4`)، كما أُضيفت آلية `EchoAdaptivePrefs` لربط فتح الإشعار والإغلاق الصريح عبر `ACTION_ECHO_DISMISSED` بذكاء `Aura` (تحت حراسة `auraLearningEnabled`، دون عدّ الإشعارات المتروكة دون فتح، مع استبعادها من النسخ الاحتياطي التلقائي) وتحقيق `AuraUnifiedIntegrationTest` `13/13`. ويبقى شق توحيد طبقة تنسيق الإشعارات ومنع التكرار الأوسع مخصصاً لـ `RM-15`.
 - **المرحلة المرتبطة:** M09 (Echo)
 
 ### `TD-007` [`P2` — Resolved / Closed (`RM-10`)] تداخل تخزين الحالة بين `MediaPreferences` و`UserPreferencesRepository`

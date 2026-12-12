@@ -1,19 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+   SONVA Android 12+ (API 31+) Data Extraction Rules.
+   Policy: Raw Aura behavioral database and Echo adaptive behavioral counters remain
+   strictly local and are excluded from both automatic cloud backup and D2D transfer,
+   without preventing a future explicitly user-controlled SONVA Backup v2 policy.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="database" path="sonva_aura.db" />
+        <exclude domain="database" path="sonva_aura.db-wal" />
+        <exclude domain="database" path="sonva_aura.db-shm" />
+        <exclude domain="database" path="sonva_aura.db-journal" />
+        <exclude domain="sharedpref" path="sonva_echo_adaptive_v1.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="database" path="sonva_aura.db" />
+        <exclude domain="database" path="sonva_aura.db-wal" />
+        <exclude domain="database" path="sonva_aura.db-shm" />
+        <exclude domain="database" path="sonva_aura.db-journal" />
+        <exclude domain="sharedpref" path="sonva_echo_adaptive_v1.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>
+

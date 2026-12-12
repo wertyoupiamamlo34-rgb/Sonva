@@ -36,8 +36,10 @@ class MainActivity : ComponentActivity() {
   private fun handleEchoNotificationIntent(intent: Intent?) {
     if (intent?.getBooleanExtra(NewAudioNotificationHelper.EXTRA_FROM_ECHO_NOTIFICATION, false) == true) {
       intent.removeExtra(NewAudioNotificationHelper.EXTRA_FROM_ECHO_NOTIFICATION)
-      EchoAdaptivePrefs.onNotificationOpened(this)
-      SonvaEventBus.emit(SonvaDomainEvent.EchoNotificationInteraction(outcome = "opened"))
+      if (EchoAdaptivePrefs.isLearningEnabled(this)) {
+        EchoAdaptivePrefs.onNotificationOpened(this)
+        SonvaEventBus.emit(SonvaDomainEvent.EchoNotificationInteraction(outcome = "opened"))
+      }
     }
   }
 }

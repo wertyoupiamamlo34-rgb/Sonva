@@ -16,10 +16,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import android.content.Intent
+import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import org.xmlpull.v1.XmlPullParser
 import com.example.data.aura.AuraArtistStat
 import com.example.data.aura.AuraBehavioralShift
 import com.example.data.aura.AuraCanvasPreferenceInsight
@@ -67,6 +70,7 @@ import com.example.data.pegel.SonvaPegelDatabase
 import com.example.data.pegel.SonvaPegelRepository
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.playback.EchoAdaptivePrefs
+import com.example.playback.EchoNotificationActionReceiver
 import com.example.playback.EchoNotificationLocalizer
 import com.example.playback.NewAudioNotificationHelper
 import com.example.playback.PegelRuntimeStatus
@@ -134,7 +138,7 @@ class AuraUnifiedIntegrationTest {
   fun setUp() {
     app = ApplicationProvider.getApplicationContext()
     auraDb = AuraDatabase.inMemory(app)
-    EchoAdaptivePrefs.reset(app)
+    EchoAdaptivePrefs.resetForTesting(app)
   }
 
   @After
@@ -142,7 +146,7 @@ class AuraUnifiedIntegrationTest {
     vmStores.forEach { it.clear() }
     vmStores.clear()
     UserPreferencesRepository.setInstanceForTesting(null)
-    EchoAdaptivePrefs.reset(app)
+    EchoAdaptivePrefs.resetForTesting(app)
     auraDb.close()
   }
 
@@ -350,6 +354,9 @@ class AuraUnifiedIntegrationTest {
             )
             """.trimIndent()
           )
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_aura_events_timestampMs` ON `aura_events` (`timestampMs`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_aura_events_eventType` ON `aura_events` (`eventType`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_aura_events_mediaId` ON `aura_events` (`mediaId`)")
           db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS `aura_sessions` (
@@ -365,12 +372,20 @@ class AuraUnifiedIntegrationTest {
             )
             """.trimIndent()
           )
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_aura_sessions_startedAtMs` ON `aura_sessions` (`startedAtMs`)")
           db.execSQL(
             """
             INSERT INTO `aura_events` (
               eventType, mediaId, artist, title, reasonOrDetail, pauseOrigin,
               listenedMs, durationMs, completionRatio, timestampMs, hourOfDay, dayOfWeek, isWeekend, deviceKey, profileId
             ) VALUES ('TRACK_SESSION', 'v1_track', 'Classic Artist', 'Classic', 'COMPLETED', 'USER', 180000, 180000, 1.0, 1000, 9, 3, 0, '', NULL)
+            """.trimIndent()
+          )
+          db.execSQL(
+            """
+            INSERT INTO `aura_sessions` (
+              startedAtMs, endedAtMs, totalListenedMs, tracksPlayed, tracksCompleted, tracksSkipped, hourOfDay, isWeekend
+            ) VALUES (820000, 1000000, 180000, 1, 1, 0, 9, 0)
             """.trimIndent()
           )
         }
@@ -380,15 +395,36 @@ class AuraUnifiedIntegrationTest {
       .build()
 
     val v1Helper = factory.create(config)
-    v1Helper.writableDatabase.use { db ->
-      AuraDatabase.MIGRATION_1_2.migrate(db)
-      db.query("SELECT mediaId FROM aura_events").use { cursor ->
-        assertTrue(cursor.moveToFirst())
-        assertEquals("v1_track", cursor.getString(0))
-      }
-      db.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('aura_feedback', 'aura_habit_states')").use { tables ->
-        assertEquals(2, tables.count)
-      }
+    v1Helper.writableDatabase.close()
+    v1Helper.close()
+
+    val migratedRoomDb = Room.databaseBuilder(app, AuraDatabase::class.java, dbFile.absolutePath)
+      .addMigrations(AuraDatabase.MIGRATION_1_2)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val preservedEvents = migratedRoomDb.eventDao().getRecent()
+      assertEquals(1, preservedEvents.size)
+      assertEquals("v1_track", preservedEvents.first().mediaId)
+      assertEquals("Classic Artist", preservedEvents.first().artist)
+      assertEquals(180_000L, preservedEvents.first().listenedMs)
+
+      val preservedSessions = migratedRoomDb.sessionDao().getRecent()
+      assertEquals(1, preservedSessions.size)
+      assertEquals(820_000L, preservedSessions.first().startedAtMs)
+      assertEquals(1_000_000L, preservedSessions.first().endedAtMs)
+      assertEquals(180_000L, preservedSessions.first().totalListenedMs)
+      assertEquals(1, preservedSessions.first().tracksCompleted)
+
+      migratedRoomDb.openHelper.writableDatabase
+        .query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('aura_feedback', 'aura_habit_states')")
+        .use { tables ->
+          assertEquals(2, tables.count)
+        }
+      assertTrue(migratedRoomDb.feedbackDao().getRecent().isEmpty())
+      assertTrue(migratedRoomDb.habitStateDao().getAll().isEmpty())
+    } finally {
+      migratedRoomDb.close()
     }
 
     val ds = PreferenceDataStoreFactory.create(
@@ -858,6 +894,7 @@ class AuraUnifiedIntegrationTest {
     Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     app.getSharedPreferences("sonva_audio_baseline_v1", Context.MODE_PRIVATE).edit().clear().commit()
 
+    repo.setAuraLearningEnabled(true)
     repo.saveNotificationSettings(
       NotificationSettings(
         enabled = true,
@@ -866,26 +903,245 @@ class AuraUnifiedIntegrationTest {
       )
     )
 
+    val receiver = EchoNotificationActionReceiver()
+    val dismissIntent = Intent(EchoNotificationActionReceiver.ACTION_ECHO_DISMISSED)
+
     assertFalse(EchoAdaptivePrefs.shouldDeliverQuietly(app))
-    EchoAdaptivePrefs.onNotificationDismissed(app)
-    EchoAdaptivePrefs.onNotificationDismissed(app)
-    EchoAdaptivePrefs.onNotificationDismissed(app)
+    receiver.onReceive(app, dismissIntent)
+    receiver.onReceive(app, dismissIntent)
+    receiver.onReceive(app, dismissIntent)
+    assertEquals(3, EchoAdaptivePrefs.dismissedCount(app))
+    assertEquals(3, EchoAdaptivePrefs.consecutiveDismissCount(app))
     assertTrue(EchoAdaptivePrefs.shouldDeliverQuietly(app))
 
-    // Establish baseline, then discover new track -> quiet notification should still post cleanly
+    // Establish baseline, then discover new track -> quiet notification should post on silent channel
     NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("b1")))
     NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("b1"), track("b2", "New Drop")))
     Shadows.shadowOf(Looper.getMainLooper()).idle()
 
     val mgr = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    val active = Shadows.shadowOf(mgr).allNotifications
-    assertTrue(active.isNotEmpty())
+    val quietNotif = Shadows.shadowOf(mgr).getNotification(NewAudioNotificationHelper.SUMMARY_NOTIFICATION_ID)
+    assertNotNull(quietNotif)
+    assertEquals(EchoNotificationLocalizer.ECHO_SILENT_CHANNEL_ID, quietNotif!!.channelId)
 
-    // Opening notification restores responsive non-quiet delivery
+    // Opening notification restores responsive non-quiet delivery on the user's tone channel
     EchoAdaptivePrefs.onNotificationOpened(app)
     assertFalse(EchoAdaptivePrefs.shouldDeliverQuietly(app))
+    assertEquals(0, EchoAdaptivePrefs.consecutiveDismissCount(app))
+
+    NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("b1"), track("b2"), track("b3", "Fresh Drop")))
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    val restoredNotif = Shadows.shadowOf(mgr).getNotification(NewAudioNotificationHelper.SUMMARY_NOTIFICATION_ID)
+    assertNotNull(restoredNotif)
+    assertEquals(
+      EchoNotificationLocalizer.channelIdForTone(NotificationToneOption.TONE_ONE.key),
+      restoredNotif!!.channelId,
+    )
 
     withTimeoutOrNull(3_000L) { storeJob.cancelAndJoin() }
     Unit
+  }
+
+  @Test
+  fun `Disabling Aura learning stops behavioral and Echo recording, preserves history, and respects user notification settings`() = runBlocking {
+    val storeJob = SupervisorJob()
+    val ds = PreferenceDataStoreFactory.create(
+      scope = CoroutineScope(storeJob + Dispatchers.IO),
+      produceFile = { File(tempFolder.root, "aura_switch_respect.preferences_pb") },
+    )
+    val repo = UserPreferencesRepository.createForTesting(app, ds, autoMigrate = false)
+    UserPreferencesRepository.setInstanceForTesting(repo)
+    EchoNotificationLocalizer.resetForTesting(app)
+    Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    app.getSharedPreferences("sonva_audio_baseline_v1", Context.MODE_PRIVATE).edit().clear().commit()
+
+    val auraRepo = AuraRepository(auraDb, repo, Dispatchers.Unconfined)
+    repo.setAuraLearningEnabled(true)
+    repo.saveNotificationSettings(
+      NotificationSettings(
+        enabled = true,
+        soundEnabled = true,
+        toneKey = NotificationToneOption.TONE_TWO.key,
+      )
+    )
+
+    // Seed prior Aura history & 3 explicit Echo dismissals while learning is enabled
+    val baseTs = timestampDaysAgo(0, 19)
+    auraRepo.handleIncomingEvent(
+      SonvaDomainEvent.TrackEndedOrTransitioned(
+        trackId = "seed_t1",
+        artist = "Seed Artist",
+        title = "Seed Song",
+        listenedMs = 180_000L,
+        durationMs = 180_000L,
+        completionRatio = 1.0f,
+        reason = TransitionReason.COMPLETED,
+        timestampMs = baseTs,
+      )
+    )
+    val receiver = EchoNotificationActionReceiver()
+    val dismissIntent = Intent(EchoNotificationActionReceiver.ACTION_ECHO_DISMISSED)
+    repeat(3) { receiver.onReceive(app, dismissIntent) }
+    assertEquals(1, auraDb.eventDao().count())
+    assertEquals(1, auraDb.sessionDao().getRecent().size)
+    assertEquals(3, EchoAdaptivePrefs.dismissedCount(app))
+    assertTrue(EchoAdaptivePrefs.shouldDeliverQuietly(app))
+
+    // Turn OFF Aura learning switch
+    repo.setAuraLearningEnabled(false)
+
+    // 1. Existing history must NOT be deleted when disabling Aura learning
+    assertEquals(1, auraDb.eventDao().count())
+    assertEquals(1, auraDb.sessionDao().getRecent().size)
+    assertEquals(3, EchoAdaptivePrefs.dismissedCount(app))
+
+    // 2. New behavioral events & feedback must NOT be recorded while disabled
+    auraRepo.handleIncomingEvent(
+      SonvaDomainEvent.TrackEndedOrTransitioned(
+        trackId = "blocked_t2",
+        artist = "Blocked Artist",
+        title = "Blocked Song",
+        listenedMs = 180_000L,
+        durationMs = 180_000L,
+        completionRatio = 1.0f,
+        reason = TransitionReason.COMPLETED,
+        timestampMs = baseTs + 60_000L,
+      )
+    )
+    auraRepo.recordSuggestionFeedback("time_mix_EVENING", AuraSuggestionKind.CONTEXTUAL_TIME_MIX.name, AuraFeedbackOutcome.ACCEPTED)
+    assertEquals(1, auraDb.eventDao().count())
+    assertTrue(auraDb.feedbackDao().getRecent().isEmpty())
+
+    // 3. Echo behavioral counters must NOT increment and adaptive quieting must NOT apply
+    receiver.onReceive(app, dismissIntent)
+    EchoAdaptivePrefs.onNotificationOpened(app)
+    EchoAdaptivePrefs.onNotificationShown(app)
+    assertEquals(3, EchoAdaptivePrefs.dismissedCount(app))
+    assertEquals(3, EchoAdaptivePrefs.consecutiveDismissCount(app))
+    assertEquals(0, EchoAdaptivePrefs.openedCount(app))
+    assertEquals(0, EchoAdaptivePrefs.shownCount(app))
+    assertFalse(EchoAdaptivePrefs.shouldDeliverQuietly(app))
+
+    // Posting new-audio notification preserves normal sound & selected TONE_TWO channel
+    NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("s1")))
+    NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("s1"), track("s2", "Loud Drop")))
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+    val mgr = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val normalNotif = Shadows.shadowOf(mgr).getNotification(NewAudioNotificationHelper.SUMMARY_NOTIFICATION_ID)
+    assertNotNull(normalNotif)
+    assertEquals(
+      EchoNotificationLocalizer.channelIdForTone(NotificationToneOption.TONE_TWO.key),
+      normalNotif!!.channelId,
+    )
+    assertEquals(0, EchoAdaptivePrefs.shownCount(app))
+
+    // 4. Explicit clearAllAuraData deletes history cleanly while keeping Aura learning disabled
+    auraRepo.clearAllAuraData()
+    EchoAdaptivePrefs.reset(app)
+    assertEquals(0, auraDb.eventDao().count())
+    assertEquals(0, auraDb.sessionDao().getRecent().size)
+    assertEquals(0, EchoAdaptivePrefs.dismissedCount(app))
+    assertFalse(EchoAdaptivePrefs.isLearningEnabled(app))
+
+    withTimeoutOrNull(3_000L) { storeJob.cancelAndJoin() }
+    Unit
+  }
+
+  @Test
+  fun `Notification settings soundEnabled false is respected independently of Aura learning switch`() = runBlocking {
+    val storeJob = SupervisorJob()
+    val ds = PreferenceDataStoreFactory.create(
+      scope = CoroutineScope(storeJob + Dispatchers.IO),
+      produceFile = { File(tempFolder.root, "echo_sound_disabled.preferences_pb") },
+    )
+    val repo = UserPreferencesRepository.createForTesting(app, ds, autoMigrate = false)
+    UserPreferencesRepository.setInstanceForTesting(repo)
+    EchoNotificationLocalizer.resetForTesting(app)
+    Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    val mgr = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    repo.saveNotificationSettings(
+      NotificationSettings(
+        enabled = true,
+        soundEnabled = false,
+        toneKey = NotificationToneOption.TONE_THREE.key,
+      )
+    )
+
+    // Case A: Aura learning enabled with zero dismissals -> user's soundEnabled=false forces silent channel
+    repo.setAuraLearningEnabled(true)
+    app.getSharedPreferences("sonva_audio_baseline_v1", Context.MODE_PRIVATE).edit().clear().commit()
+    NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("x1")))
+    NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("x1"), track("x2", "Quiet User Choice A")))
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    val notifAuraOn = Shadows.shadowOf(mgr).getNotification(NewAudioNotificationHelper.SUMMARY_NOTIFICATION_ID)
+    assertNotNull(notifAuraOn)
+    assertEquals(EchoNotificationLocalizer.ECHO_SILENT_CHANNEL_ID, notifAuraOn!!.channelId)
+
+    // Case B: Aura learning disabled -> user's soundEnabled=false still routes to silent channel
+    repo.setAuraLearningEnabled(false)
+    app.getSharedPreferences("sonva_audio_baseline_v1", Context.MODE_PRIVATE).edit().clear().commit()
+    NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("x1"), track("x2")))
+    NewAudioNotificationHelper.syncAndNotifyIfNeeded(app, listOf(track("x1"), track("x2"), track("x3", "Quiet User Choice B")))
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    val notifAuraOff = Shadows.shadowOf(mgr).getNotification(NewAudioNotificationHelper.SUMMARY_NOTIFICATION_ID)
+    assertNotNull(notifAuraOff)
+    assertEquals(EchoNotificationLocalizer.ECHO_SILENT_CHANNEL_ID, notifAuraOff!!.channelId)
+
+    withTimeoutOrNull(3_000L) { storeJob.cancelAndJoin() }
+    Unit
+  }
+
+  @Test
+  fun `Android backup rules exclude Aura raw database and Echo adaptive preferences across cloud and device transfer`() {
+    val expectedExcluded = setOf(
+      "database:sonva_aura.db",
+      "database:sonva_aura.db-wal",
+      "database:sonva_aura.db-shm",
+      "database:sonva_aura.db-journal",
+      "sharedpref:${EchoAdaptivePrefs.PREFS_NAME}.xml",
+    )
+
+    val fullBackupExcludes = mutableSetOf<String>()
+    app.resources.getXml(R.xml.backup_rules).use { parser ->
+      var eventType = parser.eventType
+      while (eventType != XmlPullParser.END_DOCUMENT) {
+        if (eventType == XmlPullParser.START_TAG && parser.name == "exclude") {
+          val domain = parser.getAttributeValue(null, "domain").orEmpty()
+          val path = parser.getAttributeValue(null, "path").orEmpty()
+          fullBackupExcludes.add("$domain:$path")
+        }
+        eventType = parser.next()
+      }
+    }
+    assertTrue(fullBackupExcludes.containsAll(expectedExcluded))
+
+    val cloudExcludes = mutableSetOf<String>()
+    val transferExcludes = mutableSetOf<String>()
+    app.resources.getXml(R.xml.data_extraction_rules).use { parser ->
+      var section: String? = null
+      var eventType = parser.eventType
+      while (eventType != XmlPullParser.END_DOCUMENT) {
+        when (eventType) {
+          XmlPullParser.START_TAG -> when (parser.name) {
+            "cloud-backup", "device-transfer" -> section = parser.name
+            "exclude" -> {
+              val entry = "${parser.getAttributeValue(null, "domain").orEmpty()}:${parser.getAttributeValue(null, "path").orEmpty()}"
+              when (section) {
+                "cloud-backup" -> cloudExcludes.add(entry)
+                "device-transfer" -> transferExcludes.add(entry)
+              }
+            }
+          }
+          XmlPullParser.END_TAG -> if (parser.name == "cloud-backup" || parser.name == "device-transfer") {
+            section = null
+          }
+        }
+        eventType = parser.next()
+      }
+    }
+    assertTrue(cloudExcludes.containsAll(expectedExcluded))
+    assertTrue(transferExcludes.containsAll(expectedExcluded))
   }
 }

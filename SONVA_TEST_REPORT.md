@@ -5,25 +5,38 @@
 
 ---
 
-## ملخص آخر جلسة تحقق (`2026-12-12` — الدمج الشامل للذكاء السلوكي `Aura` عبر SONVA)
+## ملخص آخر جلسة تحقق (`2026-12-12` — التصحيحات النهائية المستهدفة لـ `Aura` وحماية النسخ الاحتياطي التلقائي)
+
+| نوع الفحص | الأمر / الأداة | النتيجة الفعلية | الحالة | ملاحظات دقيقة |
+|---|---|---|---|---|
+| **البناء والتصريف الكامل (Build Verification)** | `compile_applet` | **نجح** (`Build succeeded - the applet is compiled`) | `VERIFIED` | لا توجد أخطاء تصريف بعد تقييد `EchoAdaptivePrefs` بمفتاح `auraLearningEnabled` وتحديث `backup_rules.xml` و`data_extraction_rules.xml` |
+| **الحزمة المركّزة للتصحيحات المستهدفة (`Aura` + `Echo`)** | `./gradlew :app:testDebugUnitTest --tests "com.example.AuraUnifiedIntegrationTest" --tests "com.example.AuraFoundationAndIntelligenceTest" --tests "com.example.EchoNotificationLocalizationTest" --console=plain` | **نجح `23/23` عبر 3 حزم (`0` فشل، `0` أخطاء، `0` تجاوز)** خلال `33s` | `VERIFIED` | `AuraUnifiedIntegrationTest` (`13/13`, `4.160s`), `AuraFoundationAndIntelligenceTest` (`5/5`, `16.633s`), `EchoNotificationLocalizationTest` (`5/5`, `1.916s`) *(فُحصت الحزم المركّزة فقط دون إعادة تشغيل بقية حزم التراجع غير المرتبطة)* |
+| **اختبارات الأجهزة الفعلية والمحاكي (Runtime)** | غير متاح في بيئة الخادم (لا يوجد Emulator/ADB) | **لم يُنفّذ** | `UNVERIFIED` | التعلّم الحي طويل المدى على جهاز فعلي، واختبار `Auto Backup` / `adb backup` الفعلي، واستقبال `ACTION_ECHO_DISMISSED` من ظل إشعارات النظام الحقيقي تتطلب جهاز Android فعلياً |
+
+### الاختبارات الثلاثة عشر في `AuraUnifiedIntegrationTest.kt` (`13/13` ناجحة خلال `4.160s`)
+1. `AuraRepository ingests multi-domain telemetry, coalesces noisy sliders, and detects replays and rewatches`: استيعاب أحداث الفيديو والصوت و`Canvas` و`Verse` و`Echo` والتنقل، وكبح الضجيج للمنزلقات المتتالية، وكشف إعادة تشغيل الأغنية وإعادة مشاهدة الفيديو.
+2. `AuraTimeAnalyzer and AuraPreferenceEngine evolve taste anchors, detect shifts, and adapt confidence from feedback`: فصل الركائز طويلة الأمد عن الاهتمامات الناشئة، واكتشاف التحولات الزمنية والفنية (`TIME_WINDOW_SHIFT`/`ARTIST_SHIFT`)، وتوليد `EMERGING_TASTE_MIX`، وتكييف درجات الثقة من التغذية الراجعة.
+3. `synthesizeUnifiedInsights strictly excludes hidden vault videos and generates cross-app guidance`: إقصاء معرفات `Hidden Vault` من توصيات الفيديو وتوليد توصيات `Home` و`Resonance` و`Canvas` و`Verse` و`Echo`.
+4. `AuraDatabase MIGRATION_1_2 upgrades schema cleanly and clearAllAuraData wipes all four tables`: إدراج سجل مسبق في `aura_events` وسجل مسبق في `aura_sessions` على قاعدة `v1` ثم فتحها عبر `Room.databaseBuilder` مع `MIGRATION_1_2` والتحقق من سلامة السجلين وبنيتي الجدولين الجديدين (`aura_feedback`, `aura_habit_states`) ثم مسح الجداول الأربعة وتفضيلات Aura.
+5. `EchoAdaptivePrefs transitions to quiet delivery after 3 consecutive dismissals and recovers when opened`: الانتقال إلى القناة الصامتة (`sonva_new_audio_silent`) بعد 3 حالات **سحب/إغلاق صريح** متتالية للإشعار عبر `EchoNotificationActionReceiver` (`ACTION_ECHO_DISMISSED`) — دون عدّ الإشعارات المتروكة دون فتح — وتصفير سلسلة الإغلاق المتتالي واستعادة قناة النغمة المختارة عند فتح الإشعار.
+6. `Disabling Aura learning stops behavioral and Echo recording, preserves history, and respects user notification settings`: إثبات أن تعطيل مفتاح `auraLearningEnabled` يوقف تسجيل أحداث `AuraRepository` وعدادات `EchoAdaptivePrefs` ويمنع التوصيل الهادئ التكيفي ويحافظ على إعدادات المستخدم الطبيعية دون مسح التاريخ السلوكي القائم إلا عند طلب المسح الصريح.
+7. `Notification settings soundEnabled false is respected independently of Aura learning switch`: التحقق من احترام `settings.soundEnabled = false` على القناة الصامتة سواء كان مفتاح تعلّم `Aura` مفعّلاً أو معطّلاً.
+8. `Android backup rules exclude Aura raw database and Echo adaptive preferences across cloud and device transfer`: التحقق من استبعاد `sonva_aura.db` (مع `-wal` و`-shm` و`-journal`) و`sonva_echo_adaptive_v1.xml` في `backup_rules.xml` و`data_extraction_rules.xml` (`cloud-backup` و`device-transfer`).
+9. `Home and Videos UI screens surface cross-app insights and gate hidden vault`: عرض بطاقة `home_aura_banner` وشريط `videos_aura_strip` والتأكد من التفعيل بالضغط الصريح فقط.
+10. `HiddenVideosScreen never displays Aura recommendation strip`: التحقق من عدم ظهور أي توصيات أو شرائط Aura داخل `HiddenVideosScreen`.
+11. `Resonance and Canvas apply learned recommendations only on explicit click`: ظهور توصيات الصوت و`Canvas` في `SonvaAudioScreenContent` دون أي تطبيق صامت على حالة المحرك إلا عند ضغط Apply.
+12. `LyricsScreen shows Verse Aura tip and applies font scale only when user clicks Apply`: ظهور شريط `verse_aura_tip_pill` وبقاء المقياس كما هو حتى نقر المستخدم على زر التطبيق (`targetFontScaleLevel`) مع تسجيل حدث الفتح.
+13. `AuraProfileScreen renders evolving understanding card, cross-app habits card, and EMERGING_TASTE_MIX`: عرض بطاقات الفهم المتطور وعادات التطبيق الشاملة واقتراح المزيج الناشئ والتطبيق الصريح.
+
+---
+
+## ملخص جلسة التحقق السابقة (`2026-12-12` — الدمج الشامل للذكاء السلوكي `Aura` عبر SONVA)
 
 | نوع الفحص | الأمر / الأداة | النتيجة الفعلية | الحالة | ملاحظات دقيقة |
 |---|---|---|---|---|
 | **البناء والتصريف الكامل (Build Verification)** | `compile_applet` | **نجح** (`Build succeeded - the applet is compiled`) | `VERIFIED` | لا توجد أخطاء تصريف في `app` أو معالجة `Room` (`AuraDatabase` v2 + `MIGRATION_1_2`) بعد تعديلات البواعث، المحرك التحليلي، وشاشات `Home`/`Videos`/`Resonance`/`Canvas`/`Verse`/`Aura` |
 | **الحزمة المركّزة لذكاء `Aura` والتكامل العابر للأنظمة** | `./gradlew :app:testDebugUnitTest --tests "com.example.AuraFoundationAndIntelligenceTest" --tests "com.example.AuraUnifiedIntegrationTest" --tests "com.example.EchoNotificationLocalizationTest" --tests "com.example.SonvaAudioIntegrationTest" --tests "com.example.VersePreferencesPersistenceTest" --tests "com.example.CanvasVisualizerEnhancementsTest" --tests "com.example.VideosAndHiddenVaultRobolectricTest"` | **نجح `43/43` عبر 7 حزم (`0` فشل، `0` أخطاء، `0` تجاوز)** خلال `30s` | `VERIFIED` | `AuraUnifiedIntegrationTest` (`10/10`, `2.187s`), `AuraFoundationAndIntelligenceTest` (`5/5`, `0.911s`), `EchoNotificationLocalizationTest` (`5/5`, `1.144s`), `SonvaAudioIntegrationTest` (`7/7`, `18.903s`), `VersePreferencesPersistenceTest` (`5/5`, `1.529s`), `CanvasVisualizerEnhancementsTest` (`5/5`, `0.800s`), `VideosAndHiddenVaultRobolectricTest` (`6/6`, `1.998s`) *(ملاحظة: فُحصت حزم التكامل المركّزة فقط دون تشغيل بقية حزم التراجع غير المرتبطة)* |
 | **اختبارات الأجهزة الفعلية والمحاكي (Runtime)** | غير متاح في بيئة الخادم (لا يوجد Emulator/ADB) | **لم يُنفّذ** | `UNVERIFIED` | التعلّم الحي طويل المدى على جهاز فعلي، وربط Bluetooth/سماعات حقيقية وتفعيل `EchoNotificationActionReceiver` عبر ظل إشعارات النظام الحقيقي تتطلب جهاز Android فعلياً |
-
-### الاختبارات العشرة في `AuraUnifiedIntegrationTest.kt` (`10/10` ناجحة خلال `2.187s`)
-1. `AuraRepository ingests multi-domain telemetry, coalesces noisy sliders, and detects replays and rewatches`: استيعاب أحداث الفيديو والصوت و`Canvas` و`Verse` و`Echo` والتنقل، وكبح الضجيج للمنزلقات المتتالية، وكشف إعادة تشغيل الأغنية وإعادة مشاهدة الفيديو.
-2. `AuraTimeAnalyzer and AuraPreferenceEngine evolve taste anchors, detect shifts, and adapt confidence from feedback`: فصل الركائز طويلة الأمد عن الاهتمامات الناشئة، واكتشاف التحولات الزمنية والفنية (`TIME_WINDOW_SHIFT`/`ARTIST_SHIFT`)، وتوليد `EMERGING_TASTE_MIX`، وتكييف درجات الثقة من التغذية الراجعة.
-3. `synthesizeUnifiedInsights strictly excludes hidden vault videos and generates cross-app guidance`: إقصاء معرفات `Hidden Vault` من توصيات الفيديو وتوليد توصيات `Home` و`Resonance` و`Canvas` و`Verse` و`Echo`.
-4. `AuraDatabase MIGRATION_1_2 upgrades schema cleanly and clearAllAuraData wipes all four tables`: التحقق من ترقية قاعدة البيانات من `v1` إلى `v2` وحفاظ البيانات ثم مسح الجداول الأربعة وتفضيلات Aura بالكامل عند التنقية.
-5. `EchoAdaptivePrefs transitions to quiet delivery after 3 consecutive dismissals and recovers when opened`: الانتقال إلى وضع الإيصال الهادئ الصامت بعد 3 تجاهلات متتالية واستعادة الوضع الطبيعي عند فتح الإشعار.
-6. `Home and Videos UI screens surface cross-app insights and gate hidden vault`: عرض بطاقة `home_aura_banner` وشريط `videos_aura_strip` والتأكد من التفعيل بالضغط الصريح فقط.
-7. `HiddenVideosScreen never displays Aura recommendation strip`: التحقق من عدم ظهور أي توصيات أو شرائط Aura داخل `HiddenVideosScreen`.
-8. `Resonance and Canvas apply learned recommendations only on explicit click`: ظهور توصيات الصوت و`Canvas` في `SonvaAudioScreenContent` دون أي تطبيق صامت على حالة المحرك إلا عند ضغط Apply.
-9. `LyricsScreen shows Verse Aura tip and applies font scale only when user clicks Apply`: ظهور شريط `verse_aura_tip_pill` وبقاء المقياس كما هو حتى نقر المستخدم على زر التطبيق (`targetFontScaleLevel`) مع تسجيل حدث الفتح.
-10. `AuraProfileScreen renders evolving understanding card, cross-app habits card, and EMERGING_TASTE_MIX`: عرض بطاقات الفهم المتطور وعادات التطبيق الشاملة واقتراح المزيج الناشئ والتطبيق الصريح.
 
 ---
 

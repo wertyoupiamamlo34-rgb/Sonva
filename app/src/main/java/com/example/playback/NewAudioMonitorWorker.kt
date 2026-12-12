@@ -28,14 +28,47 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
+/**
+ * Local-only responsiveness tracker for Echo new-audio notifications.
+ *
+ * Counts **explicit** notification dismissals received via `setDeleteIntent`
+ * ([EchoNotificationActionReceiver.ACTION_ECHO_DISMISSED]). Unopened notifications left
+ * untouched in the system shade are NOT treated as confirmed dismissals.
+ * Opening an Echo notification resets the consecutive-dismissal streak.
+ */
 object EchoAdaptivePrefs {
-  private const val PREFS_NAME = "sonva_echo_adaptive_v1"
+  const val PREFS_NAME = "sonva_echo_adaptive_v1"
   private const val KEY_SHOWN = "echo_shown_count"
   private const val KEY_OPENED = "echo_opened_count"
   private const val KEY_DISMISSED = "echo_dismissed_count"
   private const val KEY_CONSECUTIVE_DISMISS = "echo_consecutive_dismiss"
+  private const val KEY_LEARNING_ENABLED_MIRROR = "aura_learning_enabled_mirror_v1"
+
+  @Volatile
+  private var cachedLearningEnabled: Boolean? = null
+
+  internal fun syncLearningEnabled(context: Context?, enabled: Boolean) {
+    cachedLearningEnabled = enabled
+    context?.applicationContext
+      ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      ?.edit()
+      ?.putBoolean(KEY_LEARNING_ENABLED_MIRROR, enabled)
+      ?.apply()
+  }
+
+  fun isLearningEnabled(context: Context): Boolean {
+    cachedLearningEnabled?.let { return it }
+    val persisted = runCatching {
+      context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getBoolean(KEY_LEARNING_ENABLED_MIRROR, true)
+    }.getOrDefault(true)
+    cachedLearningEnabled = persisted
+    return persisted
+  }
 
   fun shouldDeliverQuietly(context: Context): Boolean {
+    if (!isLearningEnabled(context)) return false
     val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val consecutive = sp.getInt(KEY_CONSECUTIVE_DISMISS, 0)
     val dismissed = sp.getInt(KEY_DISMISSED, 0)
@@ -43,12 +76,26 @@ object EchoAdaptivePrefs {
     return consecutive >= 3 || (dismissed >= 4 && opened == 0)
   }
 
+  fun shownCount(context: Context): Int =
+    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_SHOWN, 0)
+
+  fun openedCount(context: Context): Int =
+    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_OPENED, 0)
+
+  fun dismissedCount(context: Context): Int =
+    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_DISMISSED, 0)
+
+  fun consecutiveDismissCount(context: Context): Int =
+    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_CONSECUTIVE_DISMISS, 0)
+
   fun onNotificationShown(context: Context) {
+    if (!isLearningEnabled(context)) return
     val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     sp.edit().putInt(KEY_SHOWN, sp.getInt(KEY_SHOWN, 0) + 1).apply()
   }
 
   fun onNotificationOpened(context: Context) {
+    if (!isLearningEnabled(context)) return
     val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     sp.edit()
       .putInt(KEY_OPENED, sp.getInt(KEY_OPENED, 0) + 1)
@@ -57,6 +104,7 @@ object EchoAdaptivePrefs {
   }
 
   fun onNotificationDismissed(context: Context) {
+    if (!isLearningEnabled(context)) return
     val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     sp.edit()
       .putInt(KEY_DISMISSED, sp.getInt(KEY_DISMISSED, 0) + 1)
@@ -67,8 +115,20 @@ object EchoAdaptivePrefs {
   fun reset(context: Context) {
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
-      .clear()
+      .remove(KEY_SHOWN)
+      .remove(KEY_OPENED)
+      .remove(KEY_DISMISSED)
+      .remove(KEY_CONSECUTIVE_DISMISS)
       .apply()
+  }
+
+  internal fun resetForTesting(context: Context? = null) {
+    cachedLearningEnabled = null
+    context?.applicationContext
+      ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      ?.edit()
+      ?.clear()
+      ?.commit()
   }
 }
 
@@ -87,6 +147,7 @@ object NewAudioNotificationHelper {
     val auraEnabled = runCatching { prefsRepo.auraLearningEnabledFlow.first() }.getOrDefault(true)
     val language = EchoNotificationLocalizer.resolveLanguage(context)
     val appCtx = context.applicationContext
+    EchoAdaptivePrefs.syncLearningEnabled(appCtx, auraEnabled)
 
     val newTracks: List<AudioTrack> = withContext(Dispatchers.IO) {
       baselineMutex.withLock {
@@ -124,6 +185,7 @@ object NewAudioNotificationHelper {
       soundEnabled = effectiveSoundEnabled,
       toneKey = settings.toneKey,
       language = language,
+      auraLearningEnabled = auraEnabled,
     )
   }
 
@@ -142,6 +204,7 @@ object NewAudioNotificationHelper {
     soundEnabled: Boolean,
     toneKey: String,
     language: AppLanguage = EchoNotificationLocalizer.resolveLanguageImmediate(context),
+    auraLearningEnabled: Boolean = EchoAdaptivePrefs.isLearningEnabled(context),
   ) {
     val appCtx = context.applicationContext
     val mgr = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -185,13 +248,15 @@ object NewAudioNotificationHelper {
     }
 
     mgr.notify(SUMMARY_NOTIFICATION_ID, builder.build())
-    EchoAdaptivePrefs.onNotificationShown(appCtx)
-    com.example.playback.events.SonvaEventBus.emit(
-      com.example.playback.events.SonvaDomainEvent.EchoNotificationInteraction(
-        outcome = "shown",
-        trackCount = newTracks.size,
+    if (auraLearningEnabled) {
+      EchoAdaptivePrefs.onNotificationShown(appCtx)
+      com.example.playback.events.SonvaEventBus.emit(
+        com.example.playback.events.SonvaDomainEvent.EchoNotificationInteraction(
+          outcome = "shown",
+          trackCount = newTracks.size,
+        )
       )
-    )
+    }
   }
 
   private fun trackKey(track: AudioTrack): String = "${track.id}:${track.sizeBytes}"

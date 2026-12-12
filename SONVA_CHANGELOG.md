@@ -421,7 +421,7 @@
   - `data/aura/AuraRepository.kt`: دمج الأحداث الجديدة مع حجب تكرار المنزلقات، وكشف إعادة التشغيل (`REPLAY_WINDOW_MS = 15m`) وإعادة المشاهدة (`recentWatchedVideoIds`)، وحراسة التمرير/الفتح المتكرر، وتحديث أرصدة العادات طويلة وقصيرة الأمد.
 - **ربط بواعث السلوك عبر أجزاء SONVA (مع الاستثناء الكامل لـ `Hidden Vault`):**
   - `MainActivity.kt` & `playback/VideoPlaybackEngine.kt`: تسجيل جلسات الفيديو العادية والمقاطعة بعتبة `>= 3s` عند الانتهاء أو تبديل المسار أو `ON_STOP` مع استثناء مطلق لفيديوهات `Hidden Vault`، وتمرير تفاعلات المستخدم مع إشعارات `Echo`.
-  - `playback/NewAudioMonitorWorker.kt` & `EchoNotificationActionReceiver.kt` & `AndroidManifest.xml`: إضافة `EchoAdaptivePrefs` لتتبّع فتح/تجاهل تنبيهات `Echo` وتهدئة الإشعارات بالانتقال تلقائياً للقناة الصامتة عند 3 حالات تجاهل متتالية (أو 4 بلا فتح) ضمن الإعدادات المفعّلة مسبقاً من المستخدم، مع التعافي الفوري عند فتح الإشعار.
+  - `playback/NewAudioMonitorWorker.kt` & `EchoNotificationActionReceiver.kt` & `AndroidManifest.xml`: إضافة `EchoAdaptivePrefs` لتتبّع فتح والإغلاق/السحب الصريح لتنبيهات `Echo` (عبر `setDeleteIntent` / `ACTION_ECHO_DISMISSED`) وتهدئة الإشعارات بالانتقال تلقائياً للقناة الصامتة عند 3 حالات إغلاق صريح متتالية (أو 4 بلا فتح) ضمن الإعدادات المفعّلة مسبقاً من المستخدم، مع التعافي وتصفير التتابع عند فتح الإشعار (ولا تُحتسب الإشعارات المتروكة دون فتح كإغلاق مؤكد).
   - `playback/MediaEngineHolder.kt` & `SonvaPlayerViewModel.kt` & `SonvaLibraryViewModel.kt`: بث أحداث تفاعلات الموسيقى وقوائم التشغيل (فتح/إنشاء/إضافة)، وإعدادات `Pegel` (`Reverb` / `EQ` / `Knobs`)، وتخصيصات `Canvas`، وإجراءات `Verse` (الفتح، المزامنة، حجم الخط، الترجمة، البحث الخارجي).
 - **واجهة التفاعل التكيفي والموافقة الصريحة وتوحيد الترجمة (AR / EN / FR):**
   - `ui/viewmodel/SonvaAuraViewModel.kt`: توفير `unifiedInsights` ودوال قبول/تجاهل التوصيات المخصصة لكل نطاق وتحديث سياقات الفيديو/Canvas/Verse/Resonance.
@@ -444,3 +444,27 @@
     - `CanvasVisualizerEnhancementsTest`: `5/5` (`0.800s`)
     - `VideosAndHiddenVaultRobolectricTest`: `6/6` (`1.998s`)
 - **قيود لم تتحقق بعد:** لم يُشغَّل كامل الطقم التراجعي الشامل (التزاماً بالفحص المركّز)، كما أن سلوك العمل الفعلي مع `MediaStore` وإشعارات النظام وعتاد الصوت على جهاز Android حقيقي ما زال **`UNVERIFIED`**.
+
+---
+
+## [2026-12-12] — التصحيحات النهائية المستهدفة لـ `Aura` وحماية النسخ الاحتياطي التلقائي
+
+### التغييرات المنفذة
+- **احترام مفتاح إيقاف/تشغيل تعلّم `Aura` (`auraLearningEnabled`):**
+  - `playback/NewAudioMonitorWorker.kt`, `EchoNotificationActionReceiver.kt`, `MainActivity.kt`, `data/preferences/UserPreferencesRepository.kt`: مزامنة حالة `auraLearningEnabled` داخل `EchoAdaptivePrefs` بحيث يتوقف تسجيل عدادات التفاعل (`shown`, `opened`, `dismissed`, `consecutiveDismiss`) وتتوقف التهدئة التكيفية للإشعارات فوراً عند تعطيل المفتاح، مع الحفاظ على إعدادات الإشعارات الطبيعية للمستخدم وعدم حذف التاريخ السلوكي القائم إلا عند المسح الصريح (`clearAllAuraData()`).
+- **توضيح دلالات إشعارات `Echo`:**
+  - تحديث توثيق الكود والتقارير لتوضيح أن التتبع يعتمد على **الإغلاق الصريح** عبر `setDeleteIntent` (`ACTION_ECHO_DISMISSED`)، وأن فتح الإشعار يعيد ضبط عداد الإغلاق المتتالي، بينما لا تُعدّ الإشعارات المتروكة دون فتح في ظل الإشعارات إغلاقاً مؤكداً.
+- **الخصوصية في النسخ الاحتياطي التلقائي (`Auto Backup` / `D2D`):**
+  - `app/src/main/res/xml/backup_rules.xml` & `app/src/main/res/xml/data_extraction_rules.xml`: استبعاد قاعدة البيانات السلوكية الخام (`sonva_aura.db`, `sonva_aura.db-wal`, `sonva_aura.db-shm`, `sonva_aura.db-journal`) وتفضيلات `Echo` السلوكية (`sonva_echo_adaptive_v1.xml`) من النسخ الاحتياطي السحابي ونقل الأجهزة (`cloud-backup` و`device-transfer`) دون تعطيل `allowBackup` أو التأثير على `SONVA Backup v2` مستقبلاً.
+- **تعزيز الاختبارات (`AuraUnifiedIntegrationTest.kt`):**
+  - تقوية اختبار `MIGRATION_1_2` بإدراج سجل في `aura_events` وسجل في `aura_sessions` والتحقق من سلامتهما وبقاء الجدولين الجديدين عبر `Room.databaseBuilder` مع `MIGRATION_1_2`، وإضافة اختبارات تعطيل مفتاح `Aura` واحترام `settings.soundEnabled = false` وفحص قواعد استبعاد النسخ الاحتياطي التلقائي (`13` اختباراً في `AuraUnifiedIntegrationTest`).
+
+### التحقق والنتائج (فحص مركّز — JVM / Robolectric)
+- `compile_applet`: **نجح** (`Build succeeded - the applet is compiled`).
+- `./gradlew :app:testDebugUnitTest --tests "com.example.AuraUnifiedIntegrationTest" --tests "com.example.AuraFoundationAndIntelligenceTest" --tests "com.example.EchoNotificationLocalizationTest" --console=plain`:
+  - **نجح `23/23` عبر 3 حزم مركّزة (`0` فشل، `0` أخطاء، `0` تجاوز)** خلال `33s`:
+    - `AuraUnifiedIntegrationTest`: `13/13` (`4.160s`)
+    - `AuraFoundationAndIntelligenceTest`: `5/5` (`16.633s`)
+    - `EchoNotificationLocalizationTest`: `5/5` (`1.916s`)
+- **قيود باقية:** الاختبارات على جهاز Android فعلي (بما في ذلك `Auto Backup` / `adb backup` واستلام النظام الفعلي لـ `setDeleteIntent`) ما زالت `UNVERIFIED` لعدم توفر محاكي أو `adb` في هذه البيئة.
+
