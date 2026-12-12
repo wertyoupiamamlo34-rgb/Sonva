@@ -1,0 +1,6 @@
+{
+  "name": "Sonva",
+  "description": "Native Kotlin and Jetpack Compose music & video player featuring Glass UI, Media3 background playback, 10-band equalizer, synced lyrics, audio cutter, and video library.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
